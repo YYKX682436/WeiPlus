@@ -172,7 +172,7 @@ class AiChatR2Test {
         assertEquals("最新价格", AiChatSearch.query("#搜索 最新价格"))
         assertEquals("最新价格", AiChatSearch.query("@机器人 #搜索 最新价格"))
         assertEquals("最新价格", AiChatSearch.query("@机器人\u2005#搜索 最新价格"))
-        assertNotNull(AiChatSearch.query("今天的黄金价格是多少"))
+        assertNull(AiChatSearch.query("今天的黄金价格是多少"))
         val request = AiChatSearch.requestBody("latest price")
         assertEquals("basic", request.getString("search_depth")); assertEquals(4, request.getInt("max_results"))
         assertFalse(request.getBoolean("include_answer")); assertFalse(request.getBoolean("include_raw_content")); assertTrue(request.getBoolean("include_usage"))

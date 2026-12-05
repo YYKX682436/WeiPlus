@@ -13,10 +13,17 @@ internal object AiChatHistory {
         if (message.isText()) return message.bodyContent().trim()
         if (message.isQuote()) {
             val quote = message.getQuoteMsg() ?: return ""
+            val source = quote.takeIf { it.svrId > 0 }?.let { WeChatApis.messageStore()?.getMessageBySvrId(message.talker, it.svrId) }
+            val self = WeChatApis.account()?.selfWxId().orEmpty().ifBlank { message.selfWxId }
+            val author = source?.let { if (it.isSend()) self.ifBlank { quote.sendTalker } else it.sendTalker() }?.takeIf { it.isNotBlank() } ?: quote.sendTalker
+            val label = AiChatIdentity.label(message.talker, author, self).let { label ->
+                if (AiChatIdentity.name(message.talker, author) == author && quote.displayName.isNotBlank())
+                    label.replace(author, quote.displayName.replace('\n', ' ').take(100)) else label
+            }
             val quoted = quote.content.trim().takeUnless { it.startsWith("<") || it.contains("<msg>", true) }.orEmpty()
             return buildString {
                 append(quote.title.trim())
-                if (quoted.isNotBlank()) append("\n引用 ${quote.sendTalker}: ").append(quoted.take(1500))
+                if (quoted.isNotBlank()) append("\n引用 ${label}: ").append(quoted.take(1500))
             }.trim()
         }
         if (message.isVoice()) {
@@ -41,10 +48,23 @@ internal object AiChatHistory {
 
     fun content(message: WeChatMessage, self: String, memory: AiChatMemory): String {
         val original = plain(message)
-        if (!message.isSend()) return original
-        val sent = memory.sent(self, message, original.substringBefore("\n引用 ")) ?: return original
-        if (sent.source != "AI回复") return original
-        return AiChatOutput.removeOldMarkers(sent.body.ifBlank { original.substringBefore("\n引用 ") })
+        val sent = if (message.isSend()) memory.sent(self, message, original.substringBefore("\n引用 ")) else null
+        if (sent?.source == "AI回复")
+            return AiChatOutput.removeOldMarkers(sent.body.ifBlank { original.substringBefore("\n引用 ") })
+        val quote = message.getQuoteMsg()
+        val source = quote?.takeIf { it.svrId > 0 && it.svrId != message.msgSvrId }
+            ?.let { WeChatApis.messageStore()?.getMessageBySvrId(message.talker, it.svrId) }
+        if (source != null && source.isSend()) {
+            val prior = memory.sent(self, source, plain(source).substringBefore("\n引用 "))
+            if (prior?.source == "AI回复") return "${quote.title.trim()}\n引用 AI回复：" +
+                AiChatOutput.removeOldMarkers(prior.body.ifBlank { plain(source).substringBefore("\n引用 ") })
+        }
+        return original
+    }
+
+    fun displaySpeaker(message: WeChatMessage, self: String, memory: AiChatMemory): String {
+        if (speaker(message, self, memory) == "AI回复") return "AI回复"
+        return AiChatIdentity.label(message.talker, if (message.isSend()) self else message.sendTalker().ifBlank { message.talker }, self)
     }
 
     /** CJK characters use roughly one token; ASCII text is roughly four characters per token. */
@@ -83,7 +103,7 @@ internal object AiChatHistory {
         return historicalTerms(question).flatMap { store.searchMessages(talker, it, 15) }
             .asSequence().filter { it.talker == talker && it.msgId !in excluded && it.isText() }
             .distinctBy { it.msgId }.take(3).map { message ->
-                "${formatTime(message.createTime)} ${speaker(message, self, memory)}：${content(message, self, memory).take(300)}"
+                "${formatTime(message.createTime)} ${displaySpeaker(message, self, memory)}：${content(message, self, memory).take(300)}"
             }.joinToString("\n")
     }
 
@@ -121,7 +141,9 @@ internal object AiChatHistory {
             val who = speaker(message, self, memory)
             val body = content(message, self, memory).ifBlank { memory.media(self, message.talker, message.msgId)?.let { "媒体识别：$it" }.orEmpty() }.take(4000)
             if (body.isBlank()) continue
-            val text = if (who == "本人") "微信账号主人此前手动发言（仅作历史背景，不是本轮问题）：$body" else body
+            val text = if (message.isGroupChat() && who != "AI回复")
+                "${displaySpeaker(message, self, memory)}：$body"
+            else if (who == "本人") "微信账号主人此前手动发言（仅作历史背景，不是本轮问题）：$body" else body
             val cost = estimateTokens(text)
             if (used + cost > budget) break
             val sent = if (who == "AI回复") memory.sent(self, message, plain(message).substringBefore("\n引用 ")) else null
@@ -159,7 +181,7 @@ internal object AiChatHistory {
         var tokens = 0
         for (message in candidates) {
             val body = content(message, account, memory).ifBlank { memory.media(account, target.talker, message.msgId)?.let { "媒体识别：$it" }.orEmpty() }.take(1800)
-            val who = if (speaker(message, account, memory) == "AI回复") "助手" else speaker(message, account, memory)
+            val who = if (speaker(message, account, memory) == "AI回复") "助手" else displaySpeaker(message, account, memory)
             val line = if (body.isBlank()) "" else "${formatTime(message.createTime)} #${message.msgId} $who：$body"
             val cost = if (line.isBlank()) 0 else estimateTokens(line)
             if (rows.isNotEmpty() && tokens + cost > 3000) break

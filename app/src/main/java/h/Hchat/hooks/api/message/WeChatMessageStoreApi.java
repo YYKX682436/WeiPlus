@@ -686,6 +686,49 @@ public final class WeChatMessageStoreApi {
                 new String[]{talker, like, String.valueOf(safeLimit)});
     }
 
+    /** Read-only scoped search with literal keyword matching, sender and stable descending cursor.
+     * Cached derived media matches can be supplied by a caller; raw media is never decoded here. */
+    public List<WeChatMessage> searchChatMessages(String talker, String keyword, List<String> senderIds,
+            String selfId, long start, long end, long beforeTime, long beforeId,
+            List<Long> matchingMediaIds, int limit) {
+        if (TextUtils.isEmpty(talker) || start < 0 || end < start) return new ArrayList<>();
+        StringBuilder where = new StringBuilder(" WHERE talker=? AND createTime>=? AND createTime<=?");
+        List<String> args = new ArrayList<>();
+        args.add(talker); args.add(String.valueOf(start)); args.add(String.valueOf(end));
+        if (beforeTime > 0) {
+            where.append(" AND (createTime<? OR (createTime=? AND msgId<?))");
+            args.add(String.valueOf(beforeTime)); args.add(String.valueOf(beforeTime)); args.add(String.valueOf(beforeId));
+        }
+        if (senderIds != null && !senderIds.isEmpty()) {
+            where.append(" AND (");
+            int count = 0;
+            for (String sender : senderIds) {
+                if (count++ > 0) where.append(" OR ");
+                if (sender.equals(selfId)) where.append("isSend=1");
+                else if (WeChatMessage.isGroupTalker(talker)) {
+                    where.append("(isSend=0 AND substr(content,1,?)=?)");
+                    String prefix = sender + ":\n";
+                    args.add(String.valueOf(prefix.length())); args.add(prefix);
+                } else {
+                    where.append("(isSend=0 AND talker=?)"); args.add(sender);
+                }
+            }
+            where.append(")");
+        }
+        if (!TextUtils.isEmpty(keyword)) {
+            where.append(" AND (instr(lower(content),lower(?))>0"); args.add(keyword);
+            if (matchingMediaIds != null) for (Long id : matchingMediaIds) {
+                if (id != null && id > 0) { where.append(" OR msgId=?"); args.add(String.valueOf(id)); }
+            }
+            where.append(")");
+        }
+        where.append(" ORDER BY createTime DESC, msgId DESC LIMIT ?");
+        args.add(String.valueOf(clamp(limit, 1, 100)));
+        String table = messageTable(talker);
+        if (TextUtils.isEmpty(table)) table = "message";
+        return queryMessages("SELECT " + selectColumns() + " FROM " + table + where, args.toArray(new String[0]));
+    }
+
     private List<WeChatMessage> queryMessages(String sql, String[] args) {
         List<WeChatMessage> result = new ArrayList<>();
         for (Map<String, Object> row : queryRows(sql, args)) {

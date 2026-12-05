@@ -33,7 +33,7 @@ internal object AiChatLocalContext {
             ?: runCatching { WeChatApis.chatrooms()?.getMemberCount(talker) }.getOrNull()?.takeIf { it > 0 } else null
         val owner = if (wantsOwner) (room?.owner?.takeIf { it.isNotBlank() }
             ?: runCatching { WeChatApis.chatrooms()?.getOwner(talker) }.getOrNull()?.takeIf { it.isNotBlank() })?.let { name(it) ?: it } else null
-        val speaker = if (wantsSpeaker) messages.lastOrNull()?.sendTalker()?.let(::name) else null
+        val speaker = if (wantsSpeaker) messages.lastOrNull()?.let { if (it.isSend()) self else it.sendTalker() }?.let(::name) else null
         val mentioned = if (wantsAt) messages.flatMap { it.getAtUserList() }.distinct().take(8)
             .filterNot { it == "notify@all" || it == "announcement@all" }.mapNotNull(::name) else emptyList()
         val selfName = if (wantsSelf) WeChatApis.account()?.selfName()?.takeIf { it.isNotBlank() }

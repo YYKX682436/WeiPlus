@@ -52,6 +52,7 @@ class AiChatFeature : BaseFeature() {
                 api?.canSendXml() == true
             }
         }
+        AiChatActions.attach(context)
         AiChatRuntime.start(context.hostContext())
         handler.post(poll)
     }

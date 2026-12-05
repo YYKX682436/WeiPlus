@@ -59,7 +59,7 @@ class AiChatR1Test {
         val history = AiChatHistory.recent(listOf(manual), self, db, 1000).single()
         assertEquals("user", history.role)
         assertEquals(
-            "微信账号主人此前手动发言（仅作历史背景，不是本轮问题）：[AI回复] [AI回复] 第5次回答",
+            "${AiChatIdentity.label(talker, self, self)}：[AI回复] [AI回复] 第5次回答",
             history.content
         )
     }
@@ -69,7 +69,7 @@ class AiChatR1Test {
         val a = WeChatMessage.fromTransient("room@chatroom", "wxid_a", "你好", 1000, false, 1, 10, "", self)
         val b = WeChatMessage.fromTransient("room@chatroom", "wxid_b", "你好", 2000, false, 1, 11, "", self)
         val history = AiChatHistory.recent(listOf(a, b), self, db, 1000)
-        assertEquals("你好", history[0].content); assertEquals("你好", history[1].content)
+        assertTrue(history[0].content.toString().endsWith("：你好")); assertTrue(history[1].content.toString().endsWith("：你好"))
         assertNotEquals(history[0].name, history[1].name)
         val request = AiChatClient.requestBody(AiChatConfig(model = "deepseek-flash"), history, 256)
         assertEquals(history[0].name, request.getJSONArray("messages").getJSONObject(0).getString("name"))
@@ -119,7 +119,7 @@ class AiChatR1Test {
         assertEquals("deepseek_web_search", d.getJSONArray("tools").getJSONObject(0).getString("type"))
         assertEquals("deepseek_read_url", d.getJSONArray("tools").getJSONObject(1).getString("type"))
         val m = AiChatClient.requestBody(mimo, inputs, 256).getJSONArray("tools").getJSONObject(0)
-        assertEquals("web_search", m.getString("type")); assertEquals(1, m.getInt("max_keyword")); assertFalse(m.getBoolean("force_search"))
+        assertEquals("web_search", m.getString("type")); assertEquals(3, m.getInt("max_keyword")); assertFalse(m.getBoolean("force_search"))
         assertFalse(AiChatClient.requestBody(deep, inputs, 1200, AiPurpose.MEMORY).has("tools"))
         assertFalse(AiChatClient.requestBody(mimo, inputs, 16, AiPurpose.TEST).has("tools"))
         assertFalse(AiChatClient.supportsWebSearch(deep.copy(model = "deepseek-v4-pro")))

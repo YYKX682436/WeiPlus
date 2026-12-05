@@ -16,10 +16,11 @@ internal data class AiUsage(val input: Long?, val output: Long?, val cached: Lon
                             val reasoning: Long? = null)
 internal data class AiCompletion(val text: String, val usage: AiUsage, val finishReason: String = "",
                                  val source: String = "", val toolState: String = "", val serverToolCalls: String = "",
-                                 val webSucceeded: Boolean = false)
-internal data class AiInput(val role: String, val content: Any, val name: String = "", val serverToolCalls: String = "")
+                                 val webSucceeded: Boolean = false, val toolCalls: String = "", val reasoning: String = "")
+internal data class AiInput(val role: String, val content: Any, val name: String = "", val serverToolCalls: String = "",
+                                 val toolCalls: String = "", val toolCallId: String = "", val reasoning: String = "")
 internal enum class AiPurpose { CHAT, MEMORY, TEST }
-internal class AiRequestException(message: String, val usage: AiUsage? = null) : Exception(message)
+internal class AiRequestException(message: String, val usage: AiUsage? = null, val toolsRejected: Boolean = false) : Exception(message)
 
 /** Shared non-streaming client for both the new feature and legacy rule steps. */
 internal object AiChatClient {
@@ -38,7 +39,7 @@ internal object AiChatClient {
     }
 
     fun complete(config: AiChatConfig, messages: List<AiInput>, maxOutput: Int = 256,
-                 purpose: AiPurpose = AiPurpose.CHAT, externalSources: Boolean = false, onUsage: (AiUsage?) -> Unit = {}): AiCompletion {
+                 purpose: AiPurpose = AiPurpose.CHAT, externalSources: Boolean = false, tools: List<JSONObject> = emptyList(), toolChoice: String = "auto", onUsage: (AiUsage?) -> Unit = {}): AiCompletion {
         if (config.apiKey.isBlank() || config.endpoint().isBlank() || config.model.isBlank()) {
             throw AiRequestException("请先填写 API Key、地址和模型")
         }
@@ -46,7 +47,7 @@ internal object AiChatClient {
         val path = if (config.provider == AiProvider.CUSTOM) config.chatPath.trim().ifBlank { AI_OPENAI_CHAT_PATH }
             else "/chat/completions"
         val url = config.endpoint() + if (path.startsWith('/')) path else "/$path"
-        val request = request(config, url).post(requestBody(config, messages, maxOutput, purpose).toString().toRequestBody(jsonType)).build()
+        val request = request(config, url).post(requestBody(config, messages, maxOutput, purpose, tools, toolChoice).toString().toRequestBody(jsonType)).build()
         val safePath = if (config.provider == AiProvider.CUSTOM) "/<custom-path>" else request.url.encodedPath
         val safeEndpoint = redact("${request.url.scheme}://${request.url.host}$safePath", config.apiKey)
         val parts = messages.mapNotNull { it.content as? JSONArray }.flatMap { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it)?.optString("type") } }
@@ -71,7 +72,7 @@ internal object AiChatClient {
         val error = result.optJSONObject("error")
         if (error != null) {
             val hint = if (config.provider == AiProvider.MIMO && config.webSearch && purpose == AiPurpose.CHAT) "；请确认控制台已开通联网服务插件" else ""
-            throw AiRequestException("上游返回错误：${redact(error.optString("message"), config.apiKey).take(200)}$hint", usage)
+            throw AiRequestException("上游返回错误：${redact(error.optString("message"), config.apiKey).take(200)}$hint", usage, toolsRejected(400, error.optString("message")))
         }
         val choice = result.optJSONArray("choices")?.optJSONObject(0)
         val message = choice?.optJSONObject("message") ?: throw AiRequestException("模型未返回有效回答", usage)
@@ -84,15 +85,20 @@ internal object AiChatClient {
         val finish = choice.optString("finish_reason")
         val reasoningLength = if (message.has("reasoning_content") && !message.isNull("reasoning_content")) message.optString("reasoning_content").length else 0
         runCatching { HLog.i("[Hchat:AI-Response] provider=${config.provider} config=${config.id} model=${redact(config.model, config.apiKey)} host=$host purpose=$purpose finish=$finish contentChars=${content.length} reasoningChars=$reasoningLength reasoningTokens=${usage.reasoning ?: -1}") }
-        val answer = AiChatOutput.visibleAnswer(content) ?: throw AiRequestException("模型没有返回可用的最终回答", usage)
+        val functions = message.optJSONArray("tool_calls")
+        val answer = AiChatOutput.visibleAnswer(content) ?: if ((functions?.length() ?: 0) > 0) ""
+            else throw AiRequestException("模型没有返回可用的最终回答", usage)
         val calls = message.optJSONArray("server_tool_calls")
         val toolState = toolState(calls)
         if (toolState == "failed") throw AiRequestException("联网工具执行失败，请检查服务和模型", usage)
         val source = firstSource(message.optJSONArray("annotations"))
-        val toolUsed = externalSources || hasToolResult(calls) || (source.isNotBlank() && (toolState == "completed" || (usage.search ?: 0L) > 0))
-        val visible = if (!toolUsed) answer.replace(Regex("(?:我|已|刚刚|刚才)?(?:查到了|搜索到了|检索到了|查阅了)"), "暂时没有查到") else answer
+        val toolUsed = externalSources || hasToolResult(calls) || (source.isNotBlank() &&
+            ((config.provider == AiProvider.MIMO && config.webSearch) || toolState == "completed" || (usage.search ?: 0L) > 0))
+        val visible = if (!toolUsed && config.webSearch) answer.replace(Regex("(?:我|已|刚刚|刚才)?(?:查到了|搜索到了|检索到了|查阅了)"), "暂时没有查到") else answer
         runCatching { HLog.i("[Hchat:AI-Tool] provider=${config.provider} config=${config.id} model=${redact(config.model, config.apiKey)} state=$toolState hasResult=$toolUsed") }
-        return AiCompletion(visible, usage, finish, if (toolUsed) source else "", toolState, calls?.toString().orEmpty(), toolUsed)
+        val functionsJson = functions?.takeIf { it.length() > 0 }?.toString().orEmpty()
+        return AiCompletion(visible, usage, finish, if (toolUsed) source else "", toolState, calls?.toString().orEmpty(), toolUsed, functionsJson,
+            if (message.isNull("reasoning_content")) "" else message.optString("reasoning_content"))
     }
 
     internal fun supportsWebSearch(config: AiChatConfig): Boolean = when (config.provider) {
@@ -101,24 +107,35 @@ internal object AiChatClient {
         AiProvider.CUSTOM -> false
     }
 
-    internal fun requestBody(config: AiChatConfig, messages: List<AiInput>, maxOutput: Int, purpose: AiPurpose = AiPurpose.CHAT): JSONObject = JSONObject().apply {
+    internal fun requestBody(config: AiChatConfig, messages: List<AiInput>, maxOutput: Int, purpose: AiPurpose = AiPurpose.CHAT,
+                             tools: List<JSONObject> = emptyList(), toolChoice: String = "auto"): JSONObject = JSONObject().apply {
         put("model", config.model)
         put("stream", false)
         val modelMaximum = config.models.firstOrNull { it.id == config.model }?.maxOutputTokens ?: 0
         val output = if (modelMaximum > 0) minOf(maxOutput, modelMaximum) else maxOutput
         put(if (config.provider == AiProvider.MIMO) "max_completion_tokens" else "max_tokens", output.coerceIn(1, 4096))
         if (config.provider != AiProvider.CUSTOM) put("thinking", JSONObject().put("type", "disabled"))
+        // Stable order: server tools, then the fixed function registry. Never inspect the question here.
+        val declared = JSONArray()
         if (purpose == AiPurpose.CHAT && config.webSearch && supportsWebSearch(config)) {
-            put("tools", JSONArray().apply {
-                if (config.provider == AiProvider.MIMO) put(JSONObject().put("type", "web_search").put("max_keyword", 1).put("force_search", false).put("limit", 1))
-                if (config.provider == AiProvider.DEEPSEEK) {
-                    put(JSONObject().put("type", "deepseek_web_search"))
-                    if (messages.takeLastWhile { it.role == "user" }.any { it.content.toString().contains(Regex("https?://")) }) put(JSONObject().put("type", "deepseek_read_url"))
-                }
-            })
+            if (config.provider == AiProvider.MIMO) declared.put(JSONObject().put("type", "web_search")
+                .put("max_keyword", 3).put("force_search", false).put("limit", 5))
+            if (config.provider == AiProvider.DEEPSEEK) {
+                declared.put(JSONObject().put("type", "deepseek_web_search"))
+                declared.put(JSONObject().put("type", "deepseek_read_url"))
+            }
+        }
+        if (purpose == AiPurpose.CHAT) tools.forEach(declared::put)
+        if (declared.length() > 0) {
+            put("tools", declared)
+            // Official web tools only accept auto/none; thinking stays disabled for local calls.
+            put("tool_choice", toolChoice)
         }
         put("messages", JSONArray().apply {
             messages.forEach { message -> put(JSONObject().put("role", message.role).put("content", message.content).apply {
+                if (message.role == "tool") put("tool_call_id", message.toolCallId)
+                if (message.role == "assistant" && message.toolCalls.isNotBlank()) put("tool_calls", JSONArray(message.toolCalls))
+                if (config.provider == AiProvider.CUSTOM && message.role == "assistant" && message.reasoning.isNotBlank()) put("reasoning_content", message.reasoning)
                 if (message.role == "user" && message.name.isNotBlank()) put("name", message.name)
                 if (config.provider == AiProvider.DEEPSEEK && message.role == "assistant" && message.serverToolCalls.isNotBlank()) {
                     runCatching { put("server_tool_calls", JSONArray(message.serverToolCalls)) }
@@ -202,13 +219,16 @@ internal object AiChatClient {
         Request.Builder().url(url).header("Authorization", "Bearer ${config.apiKey}").header("Content-Type", "application/json")
     } catch (_: IllegalArgumentException) { throw AiRequestException("API 地址无效") }
 
+    internal fun toolsRejected(code: Int, detail: String): Boolean = code in setOf(400, 404, 422) &&
+        Regex("(?i)tools?|tool_choice|function|deepseek_web_search|deepseek_read_url|thinking").containsMatchIn(detail)
+
     private fun execute(request: Request, provider: AiProvider, searchEnabled: Boolean): String {
         try {
             http.newCall(request).execute().use { response ->
                 runCatching { HLog.i("[Hchat:AI-HTTP] provider=$provider status=${response.code}") }
                 val body = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    val rawDetail = runCatching { JSONObject(body).optJSONObject("error")?.optString("message").orEmpty() }.getOrDefault("")
+                    val rawDetail = runCatching { JSONObject(body).optJSONObject("error")?.optString("message").orEmpty() }.getOrDefault(body.take(200))
                     val secret = request.header("Authorization").orEmpty().removePrefix("Bearer ")
                     val detail = if (secret.isBlank()) rawDetail else rawDetail.replace(secret, "***")
                     val kind = when (response.code) {
@@ -219,7 +239,7 @@ internal object AiChatClient {
                     }
                     val usage = runCatching { JSONObject(body).optJSONObject("usage")?.let { parseUsage(it, provider, searchEnabled) } }.getOrNull()
                     val hint = if (provider == AiProvider.MIMO && searchEnabled && response.code in 400..499) "；请确认控制台已开通联网服务插件" else ""
-                    throw AiRequestException("$kind（HTTP ${response.code}）" + (if (detail.isBlank()) "" else ": ${detail.take(200)}") + hint, usage)
+                    throw AiRequestException("$kind（HTTP ${response.code}）" + (if (detail.isBlank()) "" else ": ${detail.take(200)}") + hint, usage, toolsRejected(response.code, rawDetail))
                 }
                 return body
             }

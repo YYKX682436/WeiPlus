@@ -158,7 +158,7 @@ internal fun AiChatMiuixPage(context: Context, provider: FeatureSettingsProvider
     }
     val target = targets.firstOrNull { it.talker == targetId }
     SettingsRouteTransition(targetState = route, label = "AiChatRoute", depthOf = {
-        when (it) { "main" -> 0; "configs", "picker", "usage", "search", "legacyRules" -> 1; "memory" -> 3; else -> 2 }
+        when (it) { "main" -> 0; "configs", "picker", "usage", "search", "legacyRules", "actions" -> 1; "memory" -> 3; else -> 2 }
     }) { page ->
         if (page == "picker") {
             val request = ContactPickerRequest("聊天对象", ContactPickerMode.BOTH, true,
@@ -179,6 +179,8 @@ internal fun AiChatMiuixPage(context: Context, provider: FeatureSettingsProvider
                     AiChatRuntime.scheduleMemory(context)
                 })
             }
+        } else if (page == "actions") {
+            AiApiActionsPage(context, settings) { route = "main" }
         } else if (page == "legacyRules") {
             AutoReplyMiuixPage(context, remember { AutoReplySettingsProvider() }, onBack = { route = "main" },
                 initialScene = AutoReplyInitialScene.MAIN, relatedProviders = emptyList(), onOpenProvider = {})
@@ -214,6 +216,8 @@ internal fun AiChatMiuixPage(context: Context, provider: FeatureSettingsProvider
                                 InputRow("AI 引用小尾巴", "", tail) { tail = it; prefs.edit().putString(AiChatSettings.KEY_TAIL, it).apply() }
                                 InsetDivider()
                                 ActionRow("联网搜索", if (!searchEnabled) "已关闭" else if (searchSource == AiChatSettings.SEARCH_OFFICIAL && configs.firstOrNull { it.id == active }?.provider == AiProvider.CUSTOM && tavilyKey.isNotBlank()) "Tavily · 当前中转站不支持官方搜索" else if (searchSource == AiChatSettings.SEARCH_OFFICIAL) "官方搜索 · 可能额外收费" else "Tavily · 按需搜索") { route = "search" }
+                                InsetDivider()
+                                ActionRow("自定义 API 动作", "配置图片、视频和文字动作") { route = "actions" }
                                 InsetDivider()
                                 InfoRow("最近状态", latestStatus)
                                 InsetDivider()
@@ -287,7 +291,7 @@ internal fun AiChatMiuixPage(context: Context, provider: FeatureSettingsProvider
                         }
                         "search" -> {
                             item { SettingsCard {
-                                SwitchRow(searchEnabled, "联网搜索", "最新信息自动搜索；也可说“帮我搜一下…”或用 #搜索") {
+                                SwitchRow(searchEnabled, "联网搜索", "由 AI 按需搜索；也可说“帮我搜一下…”或用 #搜索") {
                                     searchEnabled = it; prefs.edit().putBoolean(AiChatSettings.KEY_SEARCH_ENABLED, it).apply()
                                 }
                             } }

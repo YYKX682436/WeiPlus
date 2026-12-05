@@ -199,6 +199,12 @@ internal class AiChatSettings(context: Context) {
         }) }
         prefs.edit().putString(targetKey(account), array.toString()).apply()
     }
+    fun actions(): List<AiApiAction> = AiApiAction.decode(prefs.getString(KEY_ACTIONS, "[]").orEmpty())
+    // Runtime reads the updated actions immediately after saving; keep the synchronous FastKV commit.
+    @android.annotation.SuppressLint("ApplySharedPref")
+    fun saveActions(actions: List<AiApiAction>) {
+        prefs.edit().putString(KEY_ACTIONS, JSONArray().apply { actions.take(32).forEach { put(it.json()) } }.toString()).commit()
+    }
     fun favorites(base: String): Set<String> {
         val obj = runCatching { JSONObject(prefs.getString(KEY_FAVORITES, "")) }.getOrNull() ?: return emptySet()
         val key = base.trim().lowercase()
@@ -214,6 +220,7 @@ internal class AiChatSettings(context: Context) {
 
     companion object {
         const val PREFS_NAME = "Hchat_ai_chat_config"
+        const val KEY_ACTIONS = "api_actions"
         const val KEY_ENABLE = "enable"
         const val KEY_PROMPT = "global_prompt"
         const val KEY_TAIL = "quote_tail"

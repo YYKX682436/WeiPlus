@@ -20,7 +20,7 @@ internal data class AiUsageRecord(val account: String, val configId: String, val
                                   val purpose: AiPurpose, val started: Long, val usage: AiUsage?, val status: String)
 internal data class AiSearchUsage(val account: String, val started: Long, val credits: Long?, val status: String)
 
-internal class AiChatMemory private constructor(context: Context) : SQLiteOpenHelper(context, "Hchat_ai_chat.db", null, 5) {
+internal class AiChatMemory private constructor(context: Context) : SQLiteOpenHelper(context, "Hchat_ai_chat.db", null, 6) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE state (account TEXT NOT NULL, talker TEXT NOT NULL, cursor_time INTEGER NOT NULL DEFAULT 0, cursor_id INTEGER NOT NULL DEFAULT 0, processed INTEGER NOT NULL DEFAULT 0, facts TEXT NOT NULL DEFAULT '', revision INTEGER NOT NULL DEFAULT 0, memory_input INTEGER NOT NULL DEFAULT 0, memory_output INTEGER NOT NULL DEFAULT 0, pending INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '', initial_done INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(account,talker))")
         db.execSQL("CREATE TABLE summaries (account TEXT NOT NULL, talker TEXT NOT NULL, start_time INTEGER NOT NULL, end_time INTEGER NOT NULL, end_id INTEGER NOT NULL, text TEXT NOT NULL, PRIMARY KEY(account,talker,end_time,end_id))")
@@ -32,6 +32,7 @@ internal class AiChatMemory private constructor(context: Context) : SQLiteOpenHe
         createSearchUsage(db)
         createRecentImages(db)
         extendRecentMedia(db)
+        createClaims(db)
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) {
@@ -44,6 +45,28 @@ internal class AiChatMemory private constructor(context: Context) : SQLiteOpenHe
         if (oldVersion < 3 && newVersion >= 3) createSearchUsage(db)
         if (oldVersion < 4 && newVersion >= 4) createRecentImages(db)
         if (oldVersion < 5 && newVersion >= 5) extendRecentMedia(db)
+        if (oldVersion < 6 && newVersion >= 6) createClaims(db)
+    }
+    private fun createClaims(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE trigger_claims(account TEXT NOT NULL,talker TEXT NOT NULL,identity TEXT NOT NULL,expires INTEGER NOT NULL,PRIMARY KEY(account,talker,identity))")
+    }
+    @Synchronized fun claimTrigger(account: String, message: WeChatMessage, now: Long): Boolean {
+        val db = writableDatabase
+        val keys = AiChatMessageGate.identities(message)
+        db.beginTransaction()
+        try {
+            db.delete("trigger_claims", "expires<?", arrayOf(now.toString()))
+            var duplicate = false
+            keys.forEach { key ->
+                db.rawQuery("SELECT 1 FROM trigger_claims WHERE account=? AND talker=? AND identity=? LIMIT 1",
+                    arrayOf(account, message.talker, key)).use { if (it.moveToFirst()) duplicate = true }
+            }
+            // Attach new aliases even when a callback is already claimed (INSERT -> server UPDATE).
+            keys.forEach { key -> db.execSQL("INSERT OR REPLACE INTO trigger_claims VALUES(?,?,?,?)",
+                arrayOf<Any>(account, message.talker, key, now + 600_000)) }
+            db.setTransactionSuccessful()
+            return !duplicate
+        } finally { db.endTransaction() }
     }
     private fun indexSentIds(db: SQLiteDatabase) {
         db.execSQL("CREATE INDEX sent_local_id ON sent(account,talker,local_id)")
@@ -197,6 +220,15 @@ internal class AiChatMemory private constructor(context: Context) : SQLiteOpenHe
     @Synchronized fun media(account: String, talker: String, id: Long): String? {
         readableDatabase.rawQuery("SELECT description FROM media WHERE account=? AND talker=? AND msg_id=?", arrayOf(account, talker, id.toString())).use {
             return if (it.moveToFirst()) AiChatOutput.visibleAnswer(it.getString(0)) else null
+        }
+    }
+    @Synchronized fun matchingMedia(account: String, talker: String, keyword: String): List<Long> {
+        if (keyword.isBlank()) return emptyList()
+        readableDatabase.rawQuery("SELECT msg_id FROM media WHERE account=? AND talker=? AND instr(lower(description),lower(?))>0 ORDER BY msg_id DESC LIMIT 100",
+            arrayOf(account, talker, keyword)).use { c ->
+            val ids = mutableListOf<Long>()
+            while (c.moveToNext()) ids += c.getLong(0)
+            return ids
         }
     }
     @Synchronized fun saveMedia(account: String, talker: String, id: Long, description: String) {
