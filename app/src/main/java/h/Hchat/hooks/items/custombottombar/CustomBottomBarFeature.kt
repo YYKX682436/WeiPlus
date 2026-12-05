@@ -1025,6 +1025,7 @@ private class CustomBottomBarRuntime(
 
     private fun readFloatingConfig(): CustomBottomBarConfig {
         return CustomBottomBarConfig(
+            picture = BottomBarImageStore.selection(hostContext),
             glass = floatingPrefs.getBoolean(
                 FloatingBottomBarSettings.KEY_GLASS,
                 FloatingBottomBarSettings.DEFAULT_GLASS
@@ -1058,6 +1059,7 @@ private class CustomBottomBarRuntime(
 
     private fun readNativeConfig(): NativeCustomBottomBarConfig {
         return NativeCustomBottomBarConfig(
+            picture = BottomBarImageStore.selection(hostContext),
             modifyIcons = customPrefs.getBoolean(
                 CustomBottomBarSettings.KEY_MODIFY_ICONS,
                 CustomBottomBarSettings.DEFAULT_MODIFY_ICONS
@@ -1121,6 +1123,7 @@ private class CustomBottomBarRuntime(
         const val MAIN_TAB_CREATE_LOG = "doOnCreate"
 
         val CUSTOM_CONFIG_KEYS = setOf(
+            h.Hchat.hooks.items.homebackground.ThemeImageStore.IMAGES, BottomBarImageStore.OPACITY,
             CustomBottomBarSettings.KEY_ENABLE,
             CustomBottomBarSettings.KEY_MODIFY_ICONS,
             CustomBottomBarSettings.KEY_MODIFY_TITLES,
@@ -1143,6 +1146,7 @@ private class CustomBottomBarRuntime(
 }
 
 private data class NativeCustomBottomBarConfig(
+    val picture: BottomBarPictureConfig,
     val modifyIcons: Boolean,
     val modifyTitles: Boolean,
     val hideTitles: Boolean,
@@ -1162,6 +1166,7 @@ private class NativeCustomBottomBarHost(
 ) : View.OnAttachStateChangeListener {
     private val applied = AtomicBoolean(false)
     private val originalVisibility = bottomTab.visibility
+    private val picture = BottomBarPicture(bottomTab, bottomTab)
     private val originalBackground = bottomTab.background
     private val navigationAppearance = BottomBarNavigationAppearance(activity.window)
     private var observedRoot = bottomTab.rootView
@@ -1207,6 +1212,7 @@ private class NativeCustomBottomBarHost(
                     )
                 }
             }
+            if (!config.hideBar) picture.configure(config.picture)
             bottomTab.addOnAttachStateChangeListener(this)
             observedRoot = bottomTab.rootView
             observePreDraw(observedRoot)
@@ -1237,6 +1243,7 @@ private class NativeCustomBottomBarHost(
             navigationAppearance.enforce()
             return true
         }
+        picture.enforce()
         if (tabs.any { !isDescendant(bottomTab, it.root) }) return false
         tabs.forEachIndexed { index, tab -> applyTab(index, tab) }
         return true
@@ -1341,6 +1348,7 @@ private class NativeCustomBottomBarHost(
     }
 
     private fun restoreState() {
+        picture.close()
         tabs.forEach { tab ->
             tab.customIcon?.let { custom -> (custom.parent as? ViewGroup)?.removeView(custom) }
             tab.customIcon = null
@@ -1506,6 +1514,7 @@ private class CustomBottomBarHost(
             owner.installComposition(composeView)
         }
     }
+    private val picture = BottomBarPicture(composeHost)
     private val preDrawListener = ViewTreeObserver.OnPreDrawListener {
         if (applied.get()) {
             if (enforce()) {
@@ -1565,6 +1574,7 @@ private class CustomBottomBarHost(
             hideNativeTabChildren()
             parent.clipChildren = false
             parent.clipToPadding = false
+            picture.configure(configState.value.picture)
             attachComposeHost()
             bottomTab.addOnAttachStateChangeListener(this)
             val observer = root.viewTreeObserver
@@ -1587,6 +1597,7 @@ private class CustomBottomBarHost(
 
     fun updateConfig(config: CustomBottomBarConfig): Boolean {
         if (!applied.get() || !isHierarchyCurrent()) return false
+        picture.configure(config.picture)
         if (configState.value != config) configState.value = config
         enforce()
         syncState()
@@ -1797,6 +1808,7 @@ private class CustomBottomBarHost(
         originalChildren.forEach { child ->
             if (child.view.parent === bottomTab) child.view.visibility = child.visibility
         }
+        picture.close()
         bottomTab.background = originalBackground
         bottomTab.layoutParams = originalLayoutParams
         bottomTab.visibility = originalVisibility

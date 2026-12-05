@@ -10,4 +10,9 @@
     <item name="hchat_fake_wallet_balance_target" type="id" />
     <item name="hchat_sns_anti_recall_label" type="id" />
     <item name="hchat_settings_page_host" type="id" />
+    <item name="hchat_home_background_underlay" type="id" />
+    <item name="hchat_input_blend" type="id" />
+    <item name="hchat_scene_surface" type="id" />
+
+    <item name="hchat_panel_art" type="id" />
 </resources>

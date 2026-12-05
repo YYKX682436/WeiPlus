@@ -29,6 +29,9 @@ import h.Hchat.hooks.items.grouprename.GroupRenameMonitorFeature
 import h.Hchat.hooks.items.hideavatar.HideChatAvatarFeature
 import h.Hchat.hooks.items.hidemenu.HideChatMenuFeature
 import h.Hchat.hooks.items.hotupdate.DisableHotUpdateFeature
+import h.Hchat.hooks.items.chatinputstyle.ChatInputStyleFeature
+import h.Hchat.hooks.items.themeart.ThemeArtFeature
+import h.Hchat.hooks.items.homebackground.HomeBackgroundFeature
 import h.Hchat.hooks.items.hometextcolor.HomeTextColorFeature
 import h.Hchat.hooks.items.inputhint.InputHintFeature
 import h.Hchat.hooks.items.backgroundassist.BackgroundRunAssistFeature
@@ -141,6 +144,9 @@ object FeatureRegistry {
             .register(InputHintFeature())
             .register(MessageBubbleFeature())
             .register(MessageTextColorFeature())
+            .register(HomeBackgroundFeature())
+            .register(ChatInputStyleFeature())
+            .register(ThemeArtFeature())
             .register(HomeTextColorFeature())
             .register(HideChatAvatarFeature())
             .register(MessageBlockFeature())

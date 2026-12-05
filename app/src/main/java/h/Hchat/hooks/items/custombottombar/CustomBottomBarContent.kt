@@ -57,6 +57,7 @@ import top.yukonga.miuix.kmp.theme.darkColorScheme
 import top.yukonga.miuix.kmp.theme.lightColorScheme
 
 internal data class CustomBottomBarConfig(
+    val picture: BottomBarPictureConfig,
     val glass: Boolean,
     val blurRadius: Int,
     val hideLabels: Boolean,

@@ -101,6 +101,8 @@ import h.Hchat.hooks.items.grouprename.GroupRenameReplyTemplate
 import h.Hchat.hooks.items.hideavatar.HideChatAvatarFeature
 import h.Hchat.hooks.items.hidemenu.HideChatMenuFeature
 import h.Hchat.hooks.items.hotupdate.DisableHotUpdateFeature
+import h.Hchat.hooks.items.chatinputstyle.ChatInputStyleFeature
+import h.Hchat.hooks.items.homebackground.HomeBackgroundFeature
 import h.Hchat.hooks.items.hometextcolor.HomeTextColorFeature
 import h.Hchat.hooks.items.inputhint.InputHintFeature
 import h.Hchat.hooks.items.backgroundassist.BackgroundRunAssistFeature
@@ -1619,6 +1621,9 @@ internal fun FeatureSettingsPage(
         GameEmojiFeature.ID -> GameEmojiMiuixPage(context, provider, onBack)
         MessageBubbleFeature.ID -> MessageBubbleMiuixPage(context, provider, onBack)
         MessageTextColorFeature.ID -> MessageTextColorMiuixPage(context, provider, onBack)
+        h.Hchat.hooks.items.themeart.ThemeArtFeature.ID -> ThemeArtMiuixPage(context, provider, onBack)
+        ChatInputStyleFeature.ID -> ChatInputStyleMiuixPage(context, provider, onBack)
+        HomeBackgroundFeature.ID -> HomeBackgroundMiuixPage(context, provider, onBack)
         HomeTextColorFeature.ID -> HomeTextColorMiuixPage(context, provider, onBack)
         ChatTimeStyleFeature.ID -> ChatTimeStyleMiuixPage(context, provider, onBack)
         InputHintFeature.ID -> InputHintMiuixPage(context, provider, onBack)

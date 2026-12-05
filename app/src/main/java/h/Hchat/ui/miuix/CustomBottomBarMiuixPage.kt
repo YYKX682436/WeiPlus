@@ -22,6 +22,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import h.Hchat.hooks.items.custombottombar.CustomBottomBarIconPickResult
+import h.Hchat.hooks.items.custombottombar.BottomBarImageStore
 import h.Hchat.hooks.items.custombottombar.CustomBottomBarIconPicker
 import h.Hchat.hooks.items.custombottombar.CustomBottomBarIconStore
 import h.Hchat.hooks.items.custombottombar.CustomBottomBarSettings
@@ -109,6 +110,8 @@ internal fun CustomBottomBarMiuixPage(
             editor.putString(key, iconPaths.getOrElse(index) { "" })
         }
         editor.apply()
+        BottomBarImageStore.assign(context, 0, "")
+        sp.edit().remove(BottomBarImageStore.OPACITY).apply()
         oldPaths.filter { it.isNotBlank() }.distinct().forEach { oldPath ->
             CustomBottomBarIconStore.delete(context, oldPath)
         }
@@ -191,6 +194,8 @@ internal fun CustomBottomBarMiuixPage(
                 bottom = padding.calculateBottomPadding() + 16.dp
             )
         ) {
+            item { SettingsSectionTitle(text = "底栏背景 · 原生与悬浮共用") }
+            item { ThemePicturesCard(context, BottomBarImageStore, BottomBarImageStore.OPACITY, 100) }
             item { SettingsSectionTitle(text = "底部导航") }
             item {
                 SettingsCard {

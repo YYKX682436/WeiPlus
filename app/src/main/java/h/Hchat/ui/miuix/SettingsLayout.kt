@@ -12,7 +12,7 @@ internal data class SettingsGroupSpec(
 internal object SettingsLayout {
     val groups = listOf(
         SettingsGroupSpec("theme", "主题", listOf(
-            "message_bubble", "message_text_color", "home_text_color", "chat_time_style",
+            "message_bubble", "message_text_color", "home_background", "chat_input_style", "theme_art", "home_text_color", "chat_time_style",
             "round_avatar", "input_hint", "floating_bottom_bar", "custom_bottom_bar", "hide_chat_avatar"
         )),
         SettingsGroupSpec("forward", "转发", listOf(

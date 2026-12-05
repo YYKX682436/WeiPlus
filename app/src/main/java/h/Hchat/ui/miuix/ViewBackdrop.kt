@@ -2,6 +2,7 @@ package h.Hchat.ui.miuix
 
 import android.view.View
 import android.view.ViewTreeObserver
+import h.Hchat.R
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Stable
@@ -42,8 +43,11 @@ fun rememberViewBackdrop(sourceView: View): ViewBackdrop {
 
     DisposableEffect(sourceView) {
         val observer = sourceView.viewTreeObserver
+        var previousUnderlay: View? = null
         val listener = ViewTreeObserver.OnPreDrawListener {
-            if (sourceView.isDirty) backdrop.bumpVersion()
+            val underlay = sourceView.getTag(R.id.hchat_home_background_underlay) as? View
+            if (sourceView.isDirty || underlay !== previousUnderlay || underlay?.isDirty == true) backdrop.bumpVersion()
+            previousUnderlay = underlay
             true
         }
         observer.addOnPreDrawListener(listener)
@@ -63,6 +67,8 @@ class ViewBackdrop internal constructor(
     internal var density: Density = Density(1f)
     internal var layoutDirection: LayoutDirection = LayoutDirection.Ltr
     private var version by mutableIntStateOf(0)
+    private val sourceLocation = IntArray(2)
+    private val underlayLocation = IntArray(2)
 
     override val isCoordinatesDependent: Boolean = true
 
@@ -85,6 +91,18 @@ class ViewBackdrop internal constructor(
         graphicsLayer.record(density, layoutDirection, IntSize(width, height)) {
             drawIntoCanvas { canvas ->
                 val nativeCanvas = canvas.nativeCanvas
+                // The full-window photo sits behind the pager and is outside view.draw().
+                // Record it in pager coordinates, then draw the scrolling native rows over it.
+                val underlay = view.getTag(R.id.hchat_home_background_underlay) as? View
+                if (underlay != null && underlay.isAttachedToWindow) {
+                    underlay.getLocationInWindow(underlayLocation)
+                    view.getLocationInWindow(sourceLocation)
+                    val save = nativeCanvas.save()
+                    nativeCanvas.translate((underlayLocation[0] - sourceLocation[0]).toFloat(),
+                        (underlayLocation[1] - sourceLocation[1]).toFloat())
+                    underlay.draw(nativeCanvas)
+                    nativeCanvas.restoreToCount(save)
+                }
                 val saveCount = nativeCanvas.save()
                 nativeCanvas.translate(-view.scrollX.toFloat(), -view.scrollY.toFloat())
                 view.draw(nativeCanvas)
@@ -106,28 +124,37 @@ class ViewBackdrop internal constructor(
         recordSource()
 
         val barInWindow = barCoordinates.positionInWindow()
+        // A pressed pill scales around its center. Sample in window coordinates,
+        // then undo that scale just as LayerBackdrop does for the icon layer.
+        val span = if (layerBlock != null) barCoordinates.localToWindow(
+            Offset(barCoordinates.size.width.toFloat(), barCoordinates.size.height.toFloat())
+        ) - barInWindow else Offset.Zero
+        val inverseX = if (span.x > 0f) barCoordinates.size.width / span.x else 1f
+        val inverseY = if (span.y > 0f) barCoordinates.size.height / span.y else 1f
         val viewLocation = IntArray(2).also(view::getLocationInWindow)
         val offsetX = barInWindow.x - viewLocation[0]
         val offsetY = barInWindow.y - viewLocation[1]
 
-        if (downscaleFactor > 1) {
-            val inverse = 1f / downscaleFactor
-            val scaledX = offsetX * inverse
-            val scaledY = offsetY * inverse
-            val roundedX = round(scaledX * 0.5f).toInt().toFloat() * 2f
-            val roundedY = round(scaledY * 0.5f).toInt().toFloat() * 2f
-            offsetResidualX = (scaledX - roundedX) * downscaleFactor
-            offsetResidualY = (scaledY - roundedY) * downscaleFactor
-            translate(-roundedX, -roundedY) {
-                scale(inverse, inverse, Offset.Zero) {
+        scale(inverseX, inverseY, Offset.Zero) {
+            if (downscaleFactor > 1) {
+                val inverse = 1f / downscaleFactor
+                val scaledX = offsetX * inverse
+                val scaledY = offsetY * inverse
+                val roundedX = round(scaledX * 0.5f).toInt().toFloat() * 2f
+                val roundedY = round(scaledY * 0.5f).toInt().toFloat() * 2f
+                offsetResidualX = (scaledX - roundedX) * downscaleFactor
+                offsetResidualY = (scaledY - roundedY) * downscaleFactor
+                translate(-roundedX, -roundedY) {
+                    scale(inverse, inverse, Offset.Zero) {
+                        drawLayer(graphicsLayer)
+                    }
+                }
+            } else {
+                offsetResidualX = 0f
+                offsetResidualY = 0f
+                translate(-offsetX, -offsetY) {
                     drawLayer(graphicsLayer)
                 }
-            }
-        } else {
-            offsetResidualX = 0f
-            offsetResidualY = 0f
-            translate(-offsetX, -offsetY) {
-                drawLayer(graphicsLayer)
             }
         }
     }

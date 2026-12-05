@@ -446,10 +446,6 @@ fun FloatingBottomBar(
                             effects = {
                                 vibrancy()
                                 blur(blurRadius.toPx(), blurRadius.toPx())
-                                lens(
-                                    refractionHeight = 24.dp.toPx(),
-                                    refractionAmount = 24.dp.toPx(),
-                                )
                             },
                             onDrawSurface = { drawRect(containerColor) },
                         )
@@ -483,9 +479,9 @@ fun FloatingBottomBar(
                                 val progress = dampedDragAnimation.pressProgress
                                 lens(
                                     refractionHeight = 10.dp.toPx() * progress,
-                                    refractionAmount = 14.dp.toPx() * progress,
+                                    refractionAmount = 8.dp.toPx() * progress,
                                     depthEffect = true,
-                                    chromaticAberration = 0.5f,
+                                    chromaticAberration = 0.18f,
                                 )
                             },
                             highlight = { pillHighlight.copy(alpha = dampedDragAnimation.pressProgress) },
