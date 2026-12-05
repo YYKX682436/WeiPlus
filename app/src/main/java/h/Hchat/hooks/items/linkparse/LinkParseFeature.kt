@@ -1,5 +1,6 @@
 package h.Hchat.hooks.items.linkparse
 
+import h.Hchat.event.Events
 import h.Hchat.hooks.core.BaseFeature
 import h.Hchat.hooks.core.FeatureContext
 import h.Hchat.ui.FeatureSettingsProvider
@@ -14,6 +15,7 @@ class LinkParseFeature : BaseFeature() {
     }
     override fun onFeatureInstall(context: FeatureContext) {
         runtime = LinkParseRuntime(context).also { it.install { subscription -> trackSubscription(subscription) } }
+        subscribe(Events.MessageReceived::class.java) { event -> runtime?.onMessage(event) }
     }
     override fun onFeatureDestroy(context: FeatureContext) {
         runtime?.destroy()

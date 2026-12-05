@@ -16,4 +16,10 @@ class LinkParseEntryPolicyTest {
         assertTrue(LinkParseEntryPolicy.acceptDatabase(true, false, false, 0, null))
         assertFalse(LinkParseEntryPolicy.acceptDatabase(false, true, false, 2, 2))
     }
+
+    @Test fun incomingContentUpdateCanRecoverAPartialInsertButReadStatusCannotTrigger() {
+        assertTrue(LinkParseEntryPolicy.acceptDatabase(false, true, false, 3, null, contentChanged = true))
+        assertFalse(LinkParseEntryPolicy.acceptDatabase(false, true, false, 3, 3))
+        assertFalse(LinkParseEntryPolicy.acceptDatabase(false, true, true, 1, 1, contentChanged = true))
+    }
 }

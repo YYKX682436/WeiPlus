@@ -14,20 +14,19 @@ import okhttp3.Request
 import okhttp3.Response
 
 internal sealed interface WorkResolution {
-    data class Video(val candidates: List<String>) : WorkResolution
+    data class Video(val candidates: List<String>, val durationMs: Long? = null) : WorkResolution
     data class Gallery(val images: List<WorkImageSource>) : WorkResolution
 }
 
 /** Isolated anonymous requests: no shared cookie jar, automatic redirects, or third-party parser. */
-internal class WorkVideoClient {
-    private val client = OkHttpClient.Builder()
+internal class WorkVideoClient(private val client: OkHttpClient = OkHttpClient.Builder()
         .cookieJar(CookieJar.NO_COOKIES)
         .followRedirects(false)
         .followSslRedirects(false)
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .callTimeout(60, TimeUnit.SECONDS)
-        .build()
+        .build()) {
 
     fun resolve(match: WorkLinkMatcher.Match): WorkResolution? = runCatching {
         val input = match.url.toHttpUrlOrNull() ?: return fail("url")
@@ -47,7 +46,7 @@ internal class WorkVideoClient {
                     }
                 } ?: return fail("douyin_detail_body")
                 val videos = WorkVideoExtractor.douyinCandidates(body, id)
-                if (videos.isNotEmpty()) WorkResolution.Video(videos)
+                if (videos.isNotEmpty()) WorkResolution.Video(videos, WorkVideoExtractor.douyinDurationMs(body, id))
                 else WorkImageExtractor.douyin(body, id)?.let { WorkResolution.Gallery(it) }
                     ?: fail("douyin_detail_shape")
             }
@@ -68,7 +67,8 @@ internal class WorkVideoClient {
     /** Caller owns [target]; a failed or incomplete download never leaves it behind. */
     fun download(
         mediaUrl: String, platform: WorkLinkMatcher.Platform, target: File,
-        limit: Long = MAX_VIDEO_BYTES
+        limit: Long = MAX_VIDEO_BYTES,
+        deadlineNanos: Long = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
     ): Boolean {
         val byteLimit = minOf(limit, MAX_VIDEO_BYTES)
         if (byteLimit < 12) return false
@@ -79,7 +79,8 @@ internal class WorkVideoClient {
             var url = mediaUrl.toHttpUrlOrNull() ?: return false
             repeat(MAX_REDIRECTS + 1) { hop ->
                 if (!WorkVideoExtractor.allowedMedia(url.toString(), platform)) return false
-                request(url).use { response ->
+                if (System.nanoTime() >= deadlineNanos) return false
+                request(url, deadlineNanos = deadlineNanos).use { response ->
                     if (response.isRedirect) {
                         if (hop == MAX_REDIRECTS) return false
                         url = response.header("Location")?.let { url.resolve(it) } ?: return false
@@ -137,6 +138,10 @@ internal class WorkVideoClient {
             val hopId = WorkLinkRedirectPolicy.workId(url, platform)
             if (hopId != null && workId != null && hopId != workId) return pageFailure("work_id_changed")
             if (hopId != null) workId = hopId
+            // Douyin detail lookup only needs the validated work ID, not the large HTML page.
+            if (platform == WorkLinkMatcher.Platform.DOUYIN && workId != null) {
+                return Page(url, "", workId)
+            }
             request(url, pageUserAgent).use { response ->
                 if (response.isRedirect) {
                     if (hop == MAX_REDIRECTS) return pageFailure("redirect_limit")
@@ -166,13 +171,19 @@ internal class WorkVideoClient {
         return null
     }
 
-    private fun request(url: HttpUrl, userAgent: String = USER_AGENT): Response = client.newCall(
-        Request.Builder().url(url)
+    private fun request(url: HttpUrl, userAgent: String = USER_AGENT, deadlineNanos: Long? = null): Response {
+        val call = client.newCall(Request.Builder().url(url)
             .header("User-Agent", userAgent)
             .header("Accept", "text/html,application/json,*/*")
             .header("Accept-Encoding", "identity")
-            .get().build()
-    ).execute()
+            .get().build())
+        if (deadlineNanos != null) {
+            val remaining = deadlineNanos - System.nanoTime()
+            if (remaining <= 0) throw IOException("download deadline")
+            call.timeout().timeout(minOf(TimeUnit.SECONDS.toNanos(60), remaining), TimeUnit.NANOSECONDS)
+        }
+        return call.execute()
+    }
 
     private fun readText(response: Response): String? {
         if (!response.isSuccessful) return null

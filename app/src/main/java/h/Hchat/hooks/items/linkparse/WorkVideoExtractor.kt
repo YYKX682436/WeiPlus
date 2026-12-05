@@ -16,6 +16,14 @@ internal object WorkVideoExtractor {
 
     fun douyin(body: String, expectedId: String): String? = douyinCandidates(body, expectedId).firstOrNull()
 
+    fun douyinDurationMs(body: String, expectedId: String): Long? = safely {
+        val root = json.parseToJsonElement(body).obj() ?: return@safely null
+        if (root.str("status_code") != "0") return@safely null
+        val detail = root.obj("aweme_detail") ?: return@safely null
+        if (detail.str("aweme_id") != expectedId || detail.str("aweme_type") != "0") return@safely null
+        detail.obj("video")?.str("duration")?.toLongOrNull()?.takeIf { it > 0 }
+    }
+
     fun douyinCandidates(body: String, expectedId: String): List<String> = safely {
         if (!expectedId.matches(Regex("[1-9][0-9]{15,19}"))) return@safely null
         val root = json.parseToJsonElement(body).obj() ?: return@safely null

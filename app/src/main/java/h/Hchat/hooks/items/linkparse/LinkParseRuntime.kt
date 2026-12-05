@@ -5,6 +5,7 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.os.SystemClock
+import h.Hchat.event.Events
 import h.Hchat.hooks.api.core.WeChatApis
 import h.Hchat.hooks.api.media.WeChatChatImageSender
 import h.Hchat.hooks.api.media.WeChatModernVideoSender
@@ -41,6 +42,7 @@ internal class LinkParseRuntime(private val context: FeatureContext) {
     private val client = WorkVideoClient()
     private val imageClient = WorkImageClient()
     private val pending = HashSet<String>()
+    private val galleryLock = Any()
     private val pendingUploads = ConcurrentHashMap<String, ConcurrentLinkedDeque<PendingUpload>>()
     private val galleryUploads = ConcurrentHashMap<String, GalleryPhotoReceipt>()
     @Volatile private var gifReceipt: GifReceipt? = null
@@ -48,7 +50,7 @@ internal class LinkParseRuntime(private val context: FeatureContext) {
     private var chatImageSender: WeChatChatImageSender? = null
     @Volatile private var lastGifMessage: Pair<String, Long>? = null
     private val nextTaskId = AtomicLong(0)
-    private val executor = ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, ArrayBlockingQueue(3), { r ->
+    private val executor = ThreadPoolExecutor(WORKERS, WORKERS, 0, TimeUnit.SECONDS, ArrayBlockingQueue(8), { r ->
         Thread(r, "HchatLinkParse").apply { isDaemon = true }
     }, ThreadPoolExecutor.AbortPolicy())
     private val cleaner = Executors.newSingleThreadScheduledExecutor { r ->
@@ -127,7 +129,18 @@ internal class LinkParseRuntime(private val context: FeatureContext) {
             if (status == 2) HLog.i("[Hchat:LinkParse] 消息字段不可用")
             return
         }
-        if (!LinkParseEntryPolicy.acceptDatabase(change.isInsert, change.isUpdate, message.isOutgoing(), message.status, status)) return
+        if (!LinkParseEntryPolicy.acceptDatabase(change.isInsert, change.isUpdate, message.isOutgoing(), message.status, status,
+                values?.containsKey("content") == true)) return
+        handleMessage(message)
+    }
+
+    fun onMessage(event: Events.MessageReceived) {
+        if (stopped || !settings.enabled() || event.outgoing || event.msgSvrId <= 0) return
+        if (!event.selfWxId.isNullOrBlank() && event.sender == event.selfWxId) return
+        val message = WeChatMessage.fromTransient(
+            event.talker, event.sender, event.content, event.createTimeSeconds * 1000L,
+            false, event.msgType?.toIntOrNull() ?: 0, event.msgSvrId, event.msgSource, event.selfWxId
+        )
         handleMessage(message)
     }
 
@@ -157,21 +170,14 @@ internal class LinkParseRuntime(private val context: FeatureContext) {
         val timestamp = LinkParseMessageGate.eligibleTime(message, System.currentTimeMillis()) ?: return
         val outgoing = message.isOutgoing()
         val content = message.bodyContent()
-        HLog.i("[Hchat:LinkParse] 收到数据库文本")
-        val match = WorkLinkMatcher.find(content) ?: run {
-            HLog.i(
-                "[Hchat:LinkParse] 未识别作品链接 chars=${content.length} " +
-                    "has_http=${content.contains("http", true)} has_douyin=${content.contains("douyin", true)}"
-            )
-            return
-        }
+        val match = WorkLinkMatcher.find(content) ?: return
         if (!settings.allows(match.platform, message.talker, outgoing)) return
-        val key = key(message.talker, message.msgId)
+        val keys = LinkParseMessageGate.identities(message).mapTo(HashSet(), ::sha256)
         submit(
             message.talker,
             match,
             outgoing,
-            key,
+            keys,
             timestamp + LinkParseMessageGate.MAX_AGE + LinkParseMessageGate.FUTURE_TOLERANCE,
             SystemClock.elapsedRealtime()
         )
@@ -181,29 +187,30 @@ internal class LinkParseRuntime(private val context: FeatureContext) {
         talker: String,
         match: WorkLinkMatcher.Match,
         outgoing: Boolean,
-        key: String?,
+        keys: Set<String>,
         expiry: Long,
         enqueuedAt: Long
     ) {
-        if (key != null) synchronized(pending) {
-            if (stopped || !pending.add(key)) return
+        synchronized(pending) {
+            if (stopped || keys.any(pending::contains)) return
+            pending.addAll(keys)
         }
         try {
             executor.execute {
                 try {
                     if (!stopped && settings.allows(match.platform, talker, outgoing) &&
-                        (key == null || claims.claim(key, expiry, System.currentTimeMillis()))) {
+                        claims.claimAll(keys, expiry, System.currentTimeMillis())) {
                         val queueWaitMs = (SystemClock.elapsedRealtime() - enqueuedAt).coerceAtLeast(0L)
                         process(talker, match, outgoing, enqueuedAt, queueWaitMs)
                     }
                 } catch (_: Throwable) {
                     HLog.i("[Hchat:LinkParse] 处理异常")
                 } finally {
-                    if (key != null) synchronized(pending) { pending.remove(key) }
+                    synchronized(pending) { pending.removeAll(keys) }
                 }
             }
         } catch (_: RejectedExecutionException) {
-            if (key != null) synchronized(pending) { pending.remove(key) }
+            synchronized(pending) { pending.removeAll(keys) }
             HLog.i("[Hchat:LinkParse] 队列已满")
         }
     }
@@ -219,7 +226,7 @@ internal class LinkParseRuntime(private val context: FeatureContext) {
         val dir = File(host.cacheDir, CACHE_DIR)
         if ((!dir.isDirectory && !dir.mkdirs()) || !dir.canWrite()) return
         cleanup(dir)
-        if ((dir.listFiles()?.sumOf { it.length().coerceAtLeast(0) } ?: 0L) > MAX_CACHE_BYTES - MAX_VIDEO_BYTES) return
+        if ((dir.listFiles()?.sumOf { it.length().coerceAtLeast(0) } ?: 0L) > MAX_CACHE_BYTES - MAX_VIDEO_BYTES * WORKERS) return
 
         val resolveStart = SystemClock.elapsedRealtime()
         val resolved = client.resolve(match)
@@ -229,8 +236,14 @@ internal class LinkParseRuntime(private val context: FeatureContext) {
             return
         }
         when (resolved) {
-            is WorkResolution.Video -> processVideo(talker, match, outgoing, enqueuedAt, queueWaitMs, resolveMs, resolved.candidates, dir)
-            is WorkResolution.Gallery -> processGallery(talker, match, outgoing, queueWaitMs, resolveMs, resolved.images, dir)
+            is WorkResolution.Video -> {
+                if (LinkParseVideoPolicy.exceedsLimit(resolved.durationMs)) rejectLongVideo(talker, match, outgoing)
+                else processVideo(talker, match, outgoing, enqueuedAt, queueWaitMs, resolveMs, resolved.candidates, dir)
+            }
+            // GIF receipts and gallery segment ordering have one owner even with two download workers.
+            is WorkResolution.Gallery -> synchronized(galleryLock) {
+                processGallery(talker, match, outgoing, queueWaitMs, resolveMs, resolved.images, dir)
+            }
         }
     }
 
@@ -249,8 +262,10 @@ internal class LinkParseRuntime(private val context: FeatureContext) {
         var tracked: PendingUpload? = null
         try {
             val downloadStart = SystemClock.elapsedRealtime()
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(90)
             for (url in urls) {
-                if (!stopped && client.download(url, match.platform, target)) break
+                if (stopped || System.nanoTime() >= deadline) break
+                if (client.download(url, match.platform, target, deadlineNanos = deadline)) break
             }
             val downloadMs = (SystemClock.elapsedRealtime() - downloadStart).coerceAtLeast(0L)
             if (!target.isFile) {
@@ -261,6 +276,11 @@ internal class LinkParseRuntime(private val context: FeatureContext) {
 
             val bytes = target.length()
             val metadata = readVideoMetadata(target)
+            if (!LinkParseVideoPolicy.canSend(metadata.durationMs)) {
+                if (LinkParseVideoPolicy.exceedsLimit(metadata.durationMs)) rejectLongVideo(talker, match, outgoing)
+                else HLog.i("[Hchat:LinkParse] video_duration_unavailable")
+                return
+            }
             val rate = if (downloadMs > 0) bytes.toDouble() / 1024.0 / (downloadMs / 1000.0) else 0.0
             HLog.i(
                 "[Hchat:LinkParse] timing media=video platform=${match.platform} queue_ms=$queueWaitMs " +
@@ -295,6 +315,13 @@ internal class LinkParseRuntime(private val context: FeatureContext) {
         } finally {
             // Host sending is asynchronous; accepted files stay until a completion event or age cleanup.
             if (!submitted && target.exists()) target.delete()
+        }
+    }
+
+    private fun rejectLongVideo(talker: String, match: WorkLinkMatcher.Match, outgoing: Boolean) {
+        HLog.i("[Hchat:LinkParse] video_rejected reason=duration_limit max_ms=${LinkParseVideoPolicy.MAX_DURATION_MS}")
+        if (!stopped && settings.allows(match.platform, talker, outgoing)) {
+            WeChatApis.messages()?.sendText(talker, "视频超过 5 分钟，已跳过解析发送。")
         }
     }
 
@@ -449,7 +476,7 @@ internal class LinkParseRuntime(private val context: FeatureContext) {
             if (stopped) return null
             if (!client.download(candidate, platform, target, remaining)) continue
             val duration = videoTrackDurationMs(target)
-            if (duration != null && source.coverTimeMs < duration) {
+            if (duration != null && LinkParseVideoPolicy.canSend(duration.toLong()) && source.coverTimeMs < duration) {
                 return WeChatChatImageSender.Live(target.absolutePath, duration, source.coverTimeMs)
             }
             target.delete()
@@ -654,10 +681,8 @@ internal class LinkParseRuntime(private val context: FeatureContext) {
     private fun sha256(value: String): String = MessageDigest.getInstance("SHA-256")
         .digest(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
 
-    private fun key(talker: String, id: Long): String = MessageDigest.getInstance("SHA-256")
-        .digest("$talker\u0000$id".toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
-
     companion object {
+        private const val WORKERS = 2
         private const val HISTORY_PREFS = "Hchat_link_parse_history"
         private const val CACHE_DIR = "Hchat_link_parse"
         private const val CACHE_TTL = 6 * 60 * 60 * 1000L

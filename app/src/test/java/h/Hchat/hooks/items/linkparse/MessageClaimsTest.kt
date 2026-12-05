@@ -26,4 +26,22 @@ class MessageClaimsTest {
         prefs.edit().putString("recent", "not-json").commit()
         assertFalse(MessageClaims(prefs).claim("one", 200, 100))
     }
+
+    @Test fun parallelLiveAndDatabaseObservationsClaimOnlyOnce() {
+        val prefs = RuntimeEnvironment.getApplication().getSharedPreferences("link-claims-parallel", Context.MODE_PRIVATE)
+        prefs.edit().clear().commit()
+        val start = java.util.concurrent.CountDownLatch(1)
+        val accepted = java.util.concurrent.atomic.AtomicInteger()
+        val threads = (0..7).map { index -> Thread {
+            start.await()
+            val keys = if (index % 2 == 0) setOf("server") else setOf("server", "local")
+            if (MessageClaims(prefs).claimAll(keys, 200, 100)) accepted.incrementAndGet()
+        }.also(Thread::start) }
+        start.countDown()
+        threads.forEach { it.join(5000); assertFalse(it.isAlive) }
+        assertEquals(1, accepted.get())
+        assertFalse(MessageClaims(prefs).claimAll(setOf("server"), 200, 100))
+        assertFalse(MessageClaims(prefs).claimAll(emptySet(), 200, 100))
+        assertFalse(MessageClaims(prefs).claimAll(setOf("expired"), 100, 100))
+    }
 }
